@@ -687,6 +687,9 @@ impl NativeClient {
                 &inner.public()?,
                 &computer_name,
             )?);
+            // a failed initial handshake leaves the saved login untouched. once
+            // any auth request was handed off, even a redirect cannot undo it.
+            let submitted = AtomicBool::new(false);
             let outcome = super::super::prelogin::exchange(
                 &options,
                 &transport,
@@ -701,22 +704,24 @@ impl NativeClient {
                     cert: super::super::prelogin::PreloginCert::region(false),
                 },
                 super::super::prelogin::PreloginPolicy::REDIRECT_AND_CERT_SWITCH,
-                |first_attempt| {
-                    let check = (|| {
-                        ensure!(
-                            !cancellation.load(Ordering::Acquire),
-                            "Account authentication cancelled before submission"
-                        );
-                        exchange.check()
-                    })();
-                    if first_attempt {
-                        check.map_err(|error| error.context(NativeRequestNotSubmitted))
-                    } else {
-                        check
-                    }
+                |_| {
+                    ensure!(
+                        !cancellation.load(Ordering::Acquire),
+                        "Account authentication cancelled before submission"
+                    );
+                    exchange.check()?;
+                    submitted.store(true, Ordering::Relaxed);
+                    Ok(())
                 },
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if submitted.load(Ordering::Relaxed) {
+                    error
+                } else {
+                    error.context(NativeRequestNotSubmitted)
+                }
+            })?;
             crate::errors::ServiceRejected::check(
                 crate::errors::Service::AutomaticAuthentication,
                 outcome.code,

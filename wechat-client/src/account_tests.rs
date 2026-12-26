@@ -345,6 +345,25 @@ async fn dropping_reserved_logout_sends_nothing_and_releases_handoff_barrier() {
 }
 
 #[tokio::test]
+async fn failed_handshake_never_submits_renewal() {
+    use crate::protobuf as p;
+    let mut state = client().export_account_state().unwrap();
+    state.auto_auth_key = p::message(&[
+        p::bytes(1, &p::buffer(&[1; 32])),
+        p::bytes(2, &p::buffer(b"test")),
+    ])
+    .unwrap();
+    let client = NativeClient::from_account_with_transport(
+        state,
+        NativeOptions::default(),
+        unused_transport(),
+    )
+    .unwrap();
+    let err = client.renew_session("test").await.unwrap_err();
+    assert!(err.is::<NativeRequestNotSubmitted>());
+}
+
+#[tokio::test]
 async fn public_owned_operations_require_account_admission() {
     let client =
         NativeClient::with_transport(NativeOptions::default(), unused_transport()).unwrap();
