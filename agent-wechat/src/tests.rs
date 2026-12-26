@@ -42,6 +42,7 @@ async fn replica(url: &str, bucket: Arc<dyn ObjectStore>) -> Result<App> {
         bucket,
         // a regression in the fixture must never reach a real WeChat host.
         transport: ProtocolTransport::headless(Some("http://127.0.0.1:1"))?,
+        renewal_seconds: 86_400,
         authorization: AUTH.into(),
         transfers: Arc::new(Semaphore::new(2)),
     })
@@ -241,7 +242,7 @@ async fn lifecycle(a: &App, b: &App) -> Result<()> {
     tokio::try_join!(worker::recover(a), worker::recover(b))?;
     let job = queue::claim(a).await?.unwrap();
     assert_eq!(job.id, expired);
-    delivery::finish(b, &next, &session, delivery::Outcome::LoginRequired).await?;
+    delivery::finish(b, &next, &session, delivery::Outcome::SessionRejected).await?;
     assert!(queue::claim(a).await?.is_none());
     let accounts = get(&first, "/v1/accounts").await;
     assert!(accounts.as_array().unwrap().iter().all(|a| a["status"] == "active"));
@@ -249,7 +250,7 @@ async fn lifecycle(a: &App, b: &App) -> Result<()> {
     assert_eq!(msg["status"], "unknown");
     assert_eq!(msg["reason"], "worker_interrupted");
     // expired sessions pause pending work. old keys still identify their original task.
-    delivery::finish(a, &job, &session, delivery::Outcome::LoginRequired).await?;
+    delivery::finish(a, &job, &session, delivery::Outcome::SessionRejected).await?;
     assert!(queue::claim(b).await?.is_none());
     assert_eq!(http(&second, &path, "expired", TEXT).await.0, 200);
     assert_eq!(http(&second, &path, "fresh", TEXT).await.0, 409);

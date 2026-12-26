@@ -4,6 +4,7 @@ mod delivery;
 mod login;
 mod media;
 mod queue;
+mod renewal;
 mod vault;
 mod worker;
 
@@ -29,6 +30,7 @@ struct App {
     vault: Arc<Vault>,
     bucket: Arc<dyn ObjectStore>,
     transport: ProtocolTransport,
+    renewal_seconds: u32,
     authorization: Arc<str>,
     transfers: Arc<Semaphore>,
 }
@@ -72,10 +74,20 @@ impl App {
         let transport =
             ProtocolTransport::headless(env::var("WECHAT_PROXY").ok().as_deref())?;
         let bucket = bucket()?;
+        let renewal_seconds = match env::var("SESSION_RENEWAL_SECONDS") {
+            Ok(s) => s.parse().context("invalid SESSION_RENEWAL_SECONDS")?,
+            Err(env::VarError::NotPresent) => 86_400,
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(
+            renewal_seconds == 0 || renewal_seconds >= 300,
+            "SESSION_RENEWAL_SECONDS must be zero or at least 300"
+        );
         Ok(Self {
             db: database(&required("DATABASE_URL")?, &vault).await?,
             vault,
             transport,
+            renewal_seconds,
             bucket,
             authorization: format!("Bearer {token}").into(),
             transfers: Arc::new(Semaphore::new(4)),

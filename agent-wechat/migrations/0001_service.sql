@@ -3,8 +3,14 @@ CREATE TABLE accounts (
     username text NOT NULL UNIQUE,
     credentials bytea NOT NULL,
     generation bigint NOT NULL DEFAULT 1,
-    status text NOT NULL CHECK (status IN ('active', 'login_required'))
+    status text NOT NULL CHECK (status IN (
+        'active', 'renew_pending', 'renewing', 'login_required'
+    )),
+    -- next attempt, or the recovery deadline while a renewal is in progress.
+    renew_at timestamptz,
+    renew_failures smallint NOT NULL DEFAULT 0
 );
+CREATE INDEX renewal_due ON accounts (renew_at) WHERE renew_at IS NOT NULL;
 
 CREATE TABLE logins (
     id uuid PRIMARY KEY,

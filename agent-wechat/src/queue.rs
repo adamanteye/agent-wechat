@@ -104,7 +104,7 @@ pub async fn enqueue(
         }
         (id, StatusCode::OK)
     } else {
-        if status != "active" {
+        if status == "login_required" {
             return Err(Error::Conflict("login_required"));
         }
         if let Send::File { media_id, .. } = &request {

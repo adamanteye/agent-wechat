@@ -1,5 +1,5 @@
 //! resumable QR login with one credential exchange per approved challenge.
-use super::{App, Error};
+use super::{App, Error, renewal};
 use anyhow::{Result, bail};
 use axum::{
     Json,
@@ -19,7 +19,7 @@ use wechat_client::{
 
 const QR_TIMEOUT: Duration = Duration::from_secs(35);
 // keep the host or pod name out of login requests.
-const COMPUTER_NAME: &str = "deepin";
+pub const COMPUTER_NAME: &str = "deepin";
 
 /// issue a QR challenge and persist it before advertising its location.
 pub async fn create(State(app): State<App>) -> Result<impl IntoResponse, Error> {
@@ -161,15 +161,17 @@ pub async fn activate(app: &App, id: Uuid, state: &AccountState) -> Result<()> {
     let sealed = app.vault.seal(&format!("account/{username}"), state)?;
     let mut tx = app.db.begin().await?;
     let account: Uuid = sqlx::query_scalar(
-        "INSERT INTO accounts (id, username, credentials, status)
-         VALUES ($1, $2, $3, 'active')
+        "INSERT INTO accounts (id, username, credentials, status, renew_at)
+         VALUES ($1, $2, $3, 'active', now() + $4::bigint * interval '1 second')
          ON CONFLICT (username) DO UPDATE SET credentials = EXCLUDED.credentials,
-             generation = accounts.generation + 1, status = 'active'
+             generation = accounts.generation + 1, status = 'active',
+             renew_at = EXCLUDED.renew_at, renew_failures = 0
          RETURNING id",
     )
     .bind(Uuid::new_v4())
     .bind(username)
     .bind(sealed)
+    .bind(renewal::interval(app, state))
     .fetch_one(&mut *tx)
     .await?;
     let done = sqlx::query(

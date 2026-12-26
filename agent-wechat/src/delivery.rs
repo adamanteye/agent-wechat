@@ -17,14 +17,14 @@ use wechat_client::{
 pub enum Outcome {
     Accepted(String),
     Rejected,
-    LoginRequired,
+    SessionRejected,
     Failed,
     Unknown,
 }
 
 fn error(e: &anyhow::Error) -> Outcome {
     if is_session_rejected(e) {
-        Outcome::LoginRequired
+        Outcome::SessionRejected
     } else if e.is::<NativeRequestNotSubmitted>() {
         Outcome::Failed
     } else if ServiceRejected::find(e).is_some() {
@@ -39,7 +39,7 @@ fn text_receipt(reply: TextSendResult) -> Outcome {
         if reply.outer_code == ServiceRejected::SESSION_REJECTED
             || reply.item_code == Some(ServiceRejected::SESSION_REJECTED)
         {
-            return Outcome::LoginRequired;
+            return Outcome::SessionRejected;
         }
         return Outcome::Rejected;
     }
@@ -99,7 +99,7 @@ async fn submit(
                     (SendStatus::Rejected, _)
                         if reply.service_code == ServiceRejected::SESSION_REJECTED =>
                     {
-                        Outcome::LoginRequired
+                        Outcome::SessionRejected
                     }
                     (SendStatus::Rejected, _) => Outcome::Rejected,
                     _ => Outcome::Unknown,
@@ -118,10 +118,19 @@ pub async fn finish(
     state: &AccountState,
     outcome: Outcome,
 ) -> Result<()> {
+    let mut account_status = "active";
     let (status, server_id, reason) = match outcome {
         Outcome::Accepted(id) => ("accepted", Some(id), None),
         Outcome::Rejected => ("rejected", None, Some("wechat_rejected")),
-        Outcome::LoginRequired => ("rejected", None, Some("login_required")),
+        Outcome::SessionRejected if !state.auto_auth_key.is_empty() => {
+            // renew for the next message only. never replay this submission.
+            account_status = "renew_pending";
+            ("rejected", None, Some("session_rejected"))
+        }
+        Outcome::SessionRejected => {
+            account_status = "login_required";
+            ("rejected", None, Some("login_required"))
+        }
         Outcome::Failed => ("failed", None, Some("not_submitted")),
         Outcome::Unknown => ("unknown", None, Some("unconfirmed")),
     };
@@ -134,13 +143,15 @@ pub async fn finish(
         .await?;
     if queue::complete(&mut tx, job.id, status, server_id.as_deref(), reason).await? {
         sqlx::query(
-            "UPDATE accounts SET credentials=$3, status=$4
+            "UPDATE accounts SET credentials=$3, status=$4,
+                 renew_at=CASE $4 WHEN 'renew_pending' THEN now()
+                                  WHEN 'login_required' THEN NULL ELSE renew_at END
              WHERE id=$1 AND generation=$2",
         )
         .bind(job.account_id)
         .bind(job.generation)
         .bind(sealed)
-        .bind(if reason == Some("login_required") { "login_required" } else { "active" })
+        .bind(account_status)
         .execute(&mut *tx)
         .await?;
     }
@@ -166,7 +177,7 @@ pub async fn once(app: &App) -> Result<bool> {
         timeout(Duration::from_secs(90), submit(app, &client, &job, request)).await;
     let outcome = match result {
         Err(_) => Outcome::Unknown,
-        Ok(Err(e)) if is_session_rejected(&e) => Outcome::LoginRequired,
+        Ok(Err(e)) if is_session_rejected(&e) => Outcome::SessionRejected,
         Ok(Err(_)) => Outcome::Failed,
         Ok(Ok(outcome)) => outcome,
     };
@@ -202,6 +213,6 @@ mod tests {
         assert!(matches!(text_receipt(reply.clone()), Outcome::Unknown));
         reply.accepted = false;
         reply.outer_code = ServiceRejected::SESSION_REJECTED;
-        assert!(matches!(text_receipt(reply), Outcome::LoginRequired));
+        assert!(matches!(text_receipt(reply), Outcome::SessionRejected));
     }
 }
