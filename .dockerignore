@@ -1,10 +1,11 @@
-# Send only standalone runtime sources to local, CI or remote Docker builders.
+# only send workspace inputs to the builder.
 **
+!Cargo.toml
+!Cargo.lock
 !LICENSE
-!packages/
-!packages/native-client-rust/
-!packages/native-client-rust/**
-**/target/
-!deploy/
-!deploy/native/
-!deploy/native/Dockerfile
+!agent-wechat/
+!agent-wechat/**
+!wechat-*/
+!wechat-*/**
+**/target
+**/.env*

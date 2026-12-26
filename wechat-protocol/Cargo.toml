@@ -1,0 +1,38 @@
+[package]
+name = "wechat-protocol"
+version = "4.16.0"
+edition.workspace = true
+license-file = "LICENSE"
+publish.workspace = true
+description = "Sans-I/O WeChat framing, cryptography and wire codecs"
+
+[features]
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+aes = { version = "0.8", features = ["zeroize"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
+cbc = { version = "0.1", default-features = false, features = ["alloc", "block-padding", "zeroize"] }
+chacha20 = { version = "0.9", default-features = false, features = ["zeroize"] }
+des = "0.8"
+digest = "0.10"
+getrandom = "0.4"
+hmac = "0.12"
+md-5 = "0.10"
+p224 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdh"] }
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "pem", "pkcs8"] }
+pkcs8 = { version = "0.10", default-features = false, features = ["alloc", "pem"] }
+poly1305 = { version = "0.8", default-features = false, features = ["zeroize"] }
+rand_core = { version = "0.6", default-features = false }
+rsa = { version = "0.9", default-features = false, features = ["pem", "u64_digit"] }
+sha2.workspace = true
+subtle = { version = "2", default-features = false }
+flate2 = "1"
+hex = "0.4"
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+base64.workspace = true

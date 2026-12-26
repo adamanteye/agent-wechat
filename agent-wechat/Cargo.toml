@@ -1,0 +1,29 @@
+[package]
+name = "agent-wechat"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aes-gcm = "0.10"
+axum = "0.8"
+base64.workspace = true
+chrono = { version = "0.4", features = ["serde"] }
+object_store = { version = "0.12", features = ["aws"] }
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "chrono", "macros", "migrate",
+] }
+subtle = "2"
+tokio.workspace = true
+tracing = "0.1"
+tracing-subscriber = "0.3"
+uuid = { version = "1", features = ["v4", "serde"] }
+wechat-client = { path = "../wechat-client" }
+zeroize = "1"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

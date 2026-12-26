@@ -1,139 +1,46 @@
-# Agent WeChat
+# agent-wechat
 
-English | [简体中文](README.zh-CN.md)
+无状态微信通知服务。通过 HTTP 扫码登录、发送文本和文件。PostgreSQL 保存会话、队列和事件，S3 保存媒体。
 
-**Open source WeChat client alternative for desktop, AI agents, and automation.**
+## 启动
 
-开源微信客户端：支持桌面端、命令行（CLI）、HTTP API 与 OpenClaw AI 智能体，无需运行官方微信。
+设置 `DATABASE_URL`、`S3_BUCKET`、`AWS_REGION` 和 AWS 凭据。使用 S3 兼容存储时指定 `AWS_ENDPOINT`。服务启动时自动建表。
 
-Use WeChat as a native desktop app, from the terminal or HTTP API, or through an AI agent — without running the official WeChat app. Based on the official WeChat for Linux implementation, Agent WeChat aims to bring full WeChat client features to desktop, CLI, API, and your AI agent.
+首次部署生成以下密钥并妥善保存，所有副本和后续重启都复用原值。
 
-[Get started](#get-started) · [Why Agent WeChat](#why-agent-wechat) · [Features](#whats-supported) · [OpenClaw](#openclaw) · [Documentation](https://thisnick.github.io/agent-wechat/) · [Downloads](https://github.com/thisnick/agent-wechat/releases)
-
-## See it in action
-
-https://github.com/user-attachments/assets/62a60a63-18c3-40c0-a450-31c80e4d6070
-
-Official WeChat client chatting with Agent WeChat.
-
-![Agent WeChat desktop client showing quoted replies and photo sharing; other chats are blurred](docs/public/demo/desktop.jpg)
-
-## Why Agent WeChat
-
-- **No official app or RPA.** Talks to WeChat directly in Rust — no GUI clicking, accessibility scraping, VNC containers, or Windows DLL/memory hooks that break on client updates.
-- **Complete API and CLI access to your WeChat account.** Covers everyday WeChat features end to end: DMs, groups, original photos & video, voice notes, Channels, stickers, voice & video calls, Moments, Favorites, transfers, and contact privacy.
-- **Feature parity for automation.** Desktop app, `wx` CLI, HTTP/WebSocket API, and the OpenClaw plugin all share one backend — adding finer control for scripts and agents (JSON CLI, event streams, scoped API tokens, headless media calls, offline profile reads).
-- **Compatible with official Linux profiles.** Reads and writes supported WeChat for Linux profiles in place (while the official app is closed), or runs standalone.
-- **Embeddable in Rust, WebAssembly, and Node.js.** Need full low-level control? Use the pure-Rust, `wasm32`-compatible `wechat-protocol` crate directly in Node.js/WebAssembly or your own native app without running a daemon.
-
-## Get started
-
-### Desktop app
-
-1. Download an installer from [GitHub Releases](https://github.com/thisnick/agent-wechat/releases) (bundles the UI, `wx` CLI, and FFmpeg).
-2. Choose **Use this device** for a local hub, or **Connect to another hub**.
-3. Add a WeChat profile and approve sign-in on your phone.
-
-See the [desktop guide](https://thisnick.github.io/agent-wechat/start/desktop/) and [platform status](RELEASING.md#platform-release-candidate-acceptance).
-
-### CLI and HTTP API
-
-```bash
-npm install -g --allow-scripts=@agent-wechat/cli @agent-wechat/cli
-wx serve
+```sh
+export STATE_KEY="$(openssl rand -base64 32)"
+export API_TOKEN="$(openssl rand -hex 32)"
+cargo run --locked -p agent-wechat
 ```
 
-In a second terminal, sign in (or pass `--official` to attach a backed-up, closed WeChat for Linux profile):
+默认监听 `[::]:8080`，可用 `LISTEN` 修改。微信出口代理可用 `WECHAT_PROXY` 指定。请限制服务访问，令牌可操作所有账号。
 
-```bash
-wx auth login
-wx chats list
-wx messages send CHAT_ID --text "Hello from wx"
-wx moments list --limit 10
-wx favorites list --limit 10
-wx events --watch
+## 扫码发送
+
+```sh
+base=http://127.0.0.1:8080/v1
+auth="Authorization: Bearer $API_TOKEN"
+login=$(curl -fsS -H "$auth" -X POST "$base/logins" | jq -r .id)
+umask 077
+curl -fsS -H "$auth" "$base/logins/$login/qr" -o login.png
 ```
 
-See [install options](https://thisnick.github.io/agent-wechat/start/install/) (pnpm, binaries, Docker), [CLI usage](https://thisnick.github.io/agent-wechat/use/read/), [HTTP API](https://thisnick.github.io/agent-wechat/api/overview/), and [server hosting](https://thisnick.github.io/agent-wechat/start/run/). Install FFmpeg on the daemon host for voice and video.
+用微信扫描 `login.png` 并确认登录。将下方收件人替换为微信用户名或群 ID。
 
-### OpenClaw
-
-Connect an AI agent to WeChat with the official plugin:
-
-```bash
-openclaw plugins install @agent-wechat/agent-wechat
+```sh
+account=$(curl -fsS -H "$auth" "$base/logins/$login" | jq -er '.account_id // empty') &&
+curl -fsS -H "$auth" -H 'Idempotency-Key: alert-123' \
+  --json '{"type":"text","to":"<username>","text":"服务已恢复"}' \
+  "$base/accounts/$account/messages"
 ```
 
-Follow [OpenClaw setup](https://thisnick.github.io/agent-wechat/start/openclaw/) to pick an account and configure DM/group allowlists (disabled by default). Agents get multimodal text, vision images, transcribed & native voice notes, video/file attachments, stickers, voice calls, `@mention` gating, and 21 structured tools (`wechat_history`, `wechat_search`, `wechat_media`, `wechat_forward`, `wechat_contacts`, `wechat_official_accounts`, `wechat_stickers`, `wechat_call`, optional `wechat_archive_*`, and more). See [agent tools](https://thisnick.github.io/agent-wechat/openclaw/tools/) and [access policies](https://thisnick.github.io/agent-wechat/openclaw/access/).
+发送文件时，先用 `POST /v1/media` 上传原始字节（最多 16 MiB），再用返回的 `id` 发送 `{"type":"file","to":"<username>","media_id":"<id>","filename":"report.pdf"}`。
 
-## What's supported
+同一账号按入队顺序发送。每条新消息使用独立的幂等键，重试时复用原键和内容。用 `GET /v1/messages/{id}` 查询结果。`unknown` 表示无法确认是否送达，服务不会自动重发。
 
-| Area | Capabilities |
-| --- | --- |
-| **Messages & rich content** | DMs and groups; text, quotes, `@mentions`, link/music cards, contact cards, locations, Group Notes (`接龙`), pats (`拍一拍`), recalls, Official Account articles as Markdown, Mini Program lookup and package download, WeCom media, and forwarding (1–100 messages or chat histories). |
-| **Media & Channels** | Compressed or original-resolution images (including tall screenshots) and videos; files; native SILK voice notes (>60 s playback); inline HTTP Range video & WeChat Channels streaming; automatic download cache. |
-| **Voice & video calls** | 1:1 and group voice & video calls in the desktop app (preview, PiP, split chat) and `wx calls`; headless synthetic/file call sessions via `wx calls session` and Calls WebSocket; voice calls in OpenClaw. |
-| **Moments & Favorites** | Browse feeds & albums, post with privacy controls, like/comment/reply, and download media; create/edit rich Favorites notes (up to 200 MiB attachments), manage tags, and export media. |
-| **Contacts, groups & stickers** | Friend requests, remarks, labels, star/block, per-contact Moments privacy; group creation/member/setting management; pin, mute, and Minimized Groups; animated custom stickers and free official packs. |
-| **Payments** | Track transfer and red-packet status updates in place; accept or return pending transfers, and inspect or open ordinary red packets. |
-| **Official Linux profiles** | Read and write supported WeChat for Linux profiles in place (one writer at a time, while closed), plus offline `wx profiles` inspection without a daemon or network. |
+## 设备信息
 
-Search covers locally stored history. Paid sticker packs are unsupported and OpenClaw calling is voice-only. See the full [documentation](https://thisnick.github.io/agent-wechat/) for per-feature details and limits.
+每次 `POST /v1/logins` 都会[随机生成设备 ID](wechat-protocol/src/auth.rs#L24-L35)。登录成功后，所有副本随会话复用该 ID。[扫码登录请求](wechat-protocol/src/wire.rs#L14-L32)还会发送固定的客户端版本号、设备类型 `UnifiedPCLinux x86_64` 和设备名称 `computerName`。本服务将[设备名称](agent-wechat/src/login.rs#L22)固定为 `Linux PC`，不读取主机名或 Pod 名。
 
-## Architecture & libraries
-
-```mermaid
-flowchart LR
-  Desktop[Desktop & Web app] --> API[HTTP, SSE & Calls WS]
-  CLI[wx CLI] --> API
-  Agents[OpenClaw & custom scripts] --> API
-  subgraph Host[Your device or server]
-    API --> Daemon[Rust daemon / wechat-hub]
-    Daemon --> Profile[(WeChat profile)]
-    Daemon --> Store[(Credentials, jobs & events)]
-  end
-  Custom[Rust / Node.js WASM apps] --> Crates[wechat-protocol & crates]
-  Daemon --> Crates
-  Crates <--> WeChat[WeChat servers]
-```
-
-Want to build directly on the protocol without running the daemon? Use the published [crates.io](https://crates.io/crates/wechat-protocol) libraries:
-
-- **`wechat-protocol`** — async, pure Rust (no OpenSSL), compiles to **`wasm32-unknown-unknown`** with pluggable transports so you can run it in **Node.js / WebAssembly** or your own native app.
-- **`wechat-profile`**, **`wechat-calls`**, **`wechat-media`**, **`wechat-platform`** — official Linux profile I/O, call sessions/Opus/PCM, and media/sticker utilities.
-- **`wechat-hub`** — embed the full `wx serve` backend inside your own Rust binary.
-
-Read the [architecture guide](https://thisnick.github.io/agent-wechat/how-it-works/architecture/) and [Rust libraries guide](https://thisnick.github.io/agent-wechat/api/rust/).
-
-## Built with Agent WeChat
-
-- [LiteTalk (小而美)](https://github.com/teest114514/LiteTalk) — SwiftUI iPhone client connecting directly to WeChat without an always-on hub.
-- [whochats](https://github.com/bbkingisking/whochats) — lightweight Rust/GPUI desktop client built on Agent WeChat's backend.
-
-## Try it without an account
-
-Run the client UI locally against the built-in simulator with synthetic chats and media:
-
-```bash
-pnpm install --frozen-lockfile
-pnpm client:dev
-```
-
-Using Agent WeChat? [Share what you're building](https://github.com/thisnick/agent-wechat/discussions/954) or vote in the [use-case](https://github.com/thisnick/agent-wechat/discussions/955) and [setup](https://github.com/thisnick/agent-wechat/discussions/956) polls (nothing reports telemetry). To contribute, start with [AGENTS.md](AGENTS.md) and the [build guide](https://thisnick.github.io/agent-wechat/contribute/build/). Demo sources live in [docs/demo/video](docs/demo/video/README.md) and [docs/demo/gallery](docs/demo/gallery/README.md).
-
-## Contributors
-
-<a href="https://github.com/thisnick/agent-wechat/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=thisnick/agent-wechat" alt="Contributors" />
-</a>
-
-## License
-
-Agent WeChat is released under the [MIT License](LICENSE). You can use, change, share and sell it, including in commercial products, as long as you keep the copyright and license notice. It comes with no warranty, and the authors aren't liable for problems that come from using it.
-
-The license covers this code, not WeChat itself:
-
-- Agent WeChat is an independent project. It isn't made or endorsed by Tencent.
-- WeChat's own terms still apply to your account, and WeChat may restrict accounts that use unofficial clients.
-
-Third-party notices are in [THIRD_PARTY_NOTICES.txt](packages/cli/THIRD_PARTY_NOTICES.txt) and [OFL.txt](docs/demo/video/fonts/OFL.txt).
+当前登录流程不调用 `lsblk`，也不采集或上报 BIOS、主板、磁盘序列号、CPU、内存或 PCI 设备信息。[无头模式](wechat-client/src/native_transport.rs#L47-L66)禁用局域网验证。若微信要求验证，登录会失败，服务不会上传本机 IPv4 地址列表和监听端口。微信仍能看到连接的出口 IP。
