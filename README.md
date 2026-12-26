@@ -41,6 +41,6 @@ curl -fsS -H "$auth" -H 'Idempotency-Key: alert-123' \
 
 ## 设备信息
 
-每次 `POST /v1/logins` 都会[随机生成设备 ID](wechat-protocol/src/auth.rs#L24-L35)。登录成功后，所有副本随会话复用该 ID。[扫码登录请求](wechat-protocol/src/wire.rs#L14-L32)还会发送固定的客户端版本号、设备类型 `UnifiedPCLinux x86_64` 和设备名称 `computerName`。本服务将[设备名称](agent-wechat/src/login.rs#L22)固定为 `Linux PC`，不读取主机名或 Pod 名。
+每次 `POST /v1/logins` 都会[随机生成设备 ID](wechat-protocol/src/auth.rs#L24-L35)。登录成功后，所有副本随会话复用该 ID。[扫码登录请求](wechat-protocol/src/wire.rs#L14-L32)还会发送固定的客户端版本号、设备类型 `UnifiedPCLinux x86_64` 和设备名称 `computerName`。本服务将[设备名称](agent-wechat/src/login.rs#L22)固定为 `deepin`，不读取主机名或 Pod 名。
 
 当前登录流程不调用 `lsblk`，也不采集或上报 BIOS、主板、磁盘序列号、CPU、内存或 PCI 设备信息。[无头模式](wechat-client/src/native_transport.rs#L47-L66)禁用局域网验证。若微信要求验证，登录会失败，服务不会上传本机 IPv4 地址列表和监听端口。微信仍能看到连接的出口 IP。

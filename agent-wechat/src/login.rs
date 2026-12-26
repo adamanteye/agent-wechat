@@ -19,7 +19,7 @@ use wechat_client::{
 
 const QR_TIMEOUT: Duration = Duration::from_secs(35);
 // keep the host or pod name out of login requests.
-const COMPUTER_NAME: &str = "Linux PC";
+const COMPUTER_NAME: &str = "deepin";
 
 /// issue a QR challenge and persist it before advertising its location.
 pub async fn create(State(app): State<App>) -> Result<impl IntoResponse, Error> {
