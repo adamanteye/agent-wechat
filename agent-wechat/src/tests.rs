@@ -1,5 +1,5 @@
 //! service boundary tests with synthetic accounts and independent replica pools.
-use super::{App, Vault, api, database, delivery, login, queue, worker};
+use super::{App, Vault, api, database, delivery, login, queue, renewal, worker};
 use anyhow::Result;
 use axum::{
     Router,
@@ -283,6 +283,113 @@ async fn lifecycle(a: &App, b: &App) -> Result<()> {
     Ok(())
 }
 
+async fn due(app: &App, account: Uuid) -> Result<()> {
+    sqlx::query("UPDATE accounts SET renew_at=now()-interval '1 second' WHERE id=$1")
+        .bind(account)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
+async fn schedule(app: &App, account: Uuid, status: &str, seconds: i64) -> Result<()> {
+    let (actual, delay): (String, i64) = sqlx::query_as(
+        "SELECT status, extract(epoch FROM renew_at-now())::bigint
+         FROM accounts WHERE id=$1",
+    )
+    .bind(account)
+    .fetch_one(&app.db)
+    .await?;
+    assert_eq!(actual, status);
+    assert!((seconds - 10..=seconds).contains(&delay), "delay {delay}");
+    Ok(())
+}
+
+async fn renewals(a: &App, b: &App) -> Result<()> {
+    use wechat_client::protobuf as p;
+
+    let mut session = state();
+    session.own_username = "renewable".into();
+    session.auto_auth_key = p::message(&[
+        p::bytes(1, &p::buffer(&[1; 32])),
+        p::bytes(2, &p::buffer(b"test")),
+    ])?;
+    let account = activate(a, &session).await?;
+    let path = format!("/v1/accounts/{account}/messages");
+    let router = api::router(b.clone());
+    schedule(a, account, "active", 86_400).await?;
+    assert!(renewal::claim(b).await?.is_none());
+    due(a, account).await?;
+    let mut disabled = b.clone();
+    disabled.renewal_seconds = 0;
+    assert!(renewal::claim(&disabled).await?.is_none());
+
+    // one worker may rotate the credentials. admissions continue during renewal.
+    let (x, y) = tokio::try_join!(renewal::claim(a), renewal::claim(b))?;
+    assert_ne!(x.is_some(), y.is_some());
+    let id = enqueue(&router, &path, "before").await?;
+    assert!(queue::claim(a).await?.is_none());
+    session.cookie = vec![2];
+    renewal::finish(a, x.or(y).unwrap(), Ok(session.clone())).await?;
+    schedule(a, account, "active", 86_400).await?;
+    let job = queue::claim(b).await?.unwrap();
+    assert_eq!(job.id, id);
+    let saved: AccountState = a.vault.open("account/renewable", &job.credentials)?;
+    assert_eq!(saved.cookie, [2]);
+    due(a, account).await?;
+    assert!(renewal::claim(a).await?.is_none());
+    schedule(a, account, "active", 60).await?;
+
+    // a rejected send triggers renewal even with periodic maintenance disabled.
+    let next = enqueue(&router, &path, "after").await?;
+    delivery::finish(b, &job, &session, delivery::Outcome::SessionRejected).await?;
+    assert!(queue::claim(a).await?.is_none());
+    // the unavailable local proxy fails before the request can leave the host.
+    assert!(renewal::once(&disabled).await?);
+    schedule(b, account, "renew_pending", 600).await?;
+    assert!(queue::claim(a).await?.is_none());
+    due(a, account).await?;
+    let retry = renewal::claim(a).await?.unwrap();
+    renewal::finish(a, retry, Ok(session.clone())).await?;
+    let job = queue::claim(b).await?.unwrap();
+    assert_eq!(job.id, next);
+    let original = get(&router, &format!("/v1/messages/{id}")).await;
+    assert_eq!(original["status"], "rejected");
+    delivery::finish(a, &job, &session, delivery::Outcome::SessionRejected).await?;
+    let retry = renewal::claim(b).await?.unwrap();
+    renewal::finish(b, retry, Err(anyhow::anyhow!("rejected"))).await?;
+    assert_eq!(http(&router, &path, "paused", TEXT).await.0, 409);
+
+    // scheduled failures keep the old session usable and persist backoff.
+    activate(a, &session).await?;
+    for seconds in [600, 1200, 2400, 4800, 9600, 19200, 21600, 21600] {
+        due(a, account).await?;
+        let renew = renewal::claim(b).await?.unwrap();
+        renewal::finish(b, renew, Err(anyhow::anyhow!("declined"))).await?;
+        schedule(a, account, "active", seconds).await?;
+    }
+    due(a, account).await?;
+    let old = renewal::claim(a).await?.unwrap();
+    let mut newer = session.clone();
+    newer.cookie = vec![3];
+    activate(b, &newer).await?;
+    renewal::finish(a, old, Ok(session.clone())).await?;
+    schedule(a, account, "active", 86_400).await?;
+    enqueue(&router, &path, "newer").await?;
+    let job = queue::claim(a).await?.unwrap();
+    let saved: AccountState = a.vault.open("account/renewable", &job.credentials)?;
+    assert_eq!(saved.cookie, [3]);
+    delivery::finish(a, &job, &newer, delivery::Outcome::Rejected).await?;
+
+    // an interrupted exchange cannot silently retry or adopt a late reply.
+    due(a, account).await?;
+    let abandoned = renewal::claim(b).await?.unwrap();
+    due(a, account).await?;
+    worker::recover(a).await?;
+    renewal::finish(b, abandoned, Ok(session)).await?;
+    assert_eq!(http(&router, &path, "late", TEXT).await.0, 409);
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires an isolated TEST_DATABASE_URL"]
 async fn postgres_replicas() -> Result<()> {
@@ -303,6 +410,7 @@ async fn postgres_replicas() -> Result<()> {
     assert!(database(&url, &vault(2)).await.is_err());
     independent_heads(&a, &b).await?;
     lifecycle(&a, &b).await?;
+    renewals(&a, &b).await?;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)
         .await?;

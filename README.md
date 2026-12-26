@@ -39,6 +39,12 @@ curl -fsS -H "$auth" -H 'Idempotency-Key: alert-123' \
 
 同一账号按入队顺序发送。每条新消息使用独立的幂等键，重试时复用原键和内容。用 `GET /v1/messages/{id}` 查询结果。`unknown` 表示无法确认是否送达，服务不会自动重发。
 
+## 会话续期
+
+有续期凭据的账号从登录或上次续期成功算起，默认每 24 小时自动续期。`SESSION_RENEWAL_SECONDS` 最小为 300，设为 0 关闭定时续期。定时续期失败时保留原会话，重试间隔从 10 分钟逐次加倍，最长 6 小时。
+
+微信明确拒绝当前会话时，服务暂停该账号的发送并尝试续期，即使定时续期已关闭。续期成功后继续处理队列，不重发已拒绝的消息。`GET /v1/accounts` 显示 `login_required` 时需重新扫码。
+
 ## 设备信息
 
 每次 `POST /v1/logins` 都会[随机生成设备 ID](wechat-protocol/src/auth.rs#L24-L35)。登录成功后，所有副本随会话复用该 ID。[扫码登录请求](wechat-protocol/src/wire.rs#L14-L32)还会发送固定的客户端版本号、设备类型 `UnifiedPCLinux x86_64` 和设备名称 `computerName`。本服务将[设备名称](agent-wechat/src/login.rs#L22)固定为 `deepin`，不读取主机名或 Pod 名。
